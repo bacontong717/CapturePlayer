@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <title>CapturePlayer</title>
+    <style>
+        /* 1. 基礎設定 */
+        * { 
+            cursor: default !important; 
+            font-weight: 900 !important; 
+            -webkit-user-select: none;
+        }
+
+        body, html {
+            margin: 0; padding: 0; width: 100%; height: 100%;
+            background-color: #000; overflow: hidden;
+            display: flex; flex-direction: column;
+            font-family: -apple-system, sans-serif;
+        }
+
+        .display-area {
+            flex: 1; width: 100vw; height: 100vh;
+            display: flex; justify-content: center; align-items: center;
+        }
+
+        video { max-width: 100%; max-height: 100%; object-fit: contain; }
+
+        /* --- 2. 引導提示 (更淺色、間距更大) --- */
+        .guide-hint {
+            position: fixed;
+            bottom: 30px;
+            left: 50%;
+            transform: translateX(-50%);
+            /* 文字顏色調淺，更具透明感 */
+            color: rgba(255, 255, 255, 0.25); 
+            text-align: center;
+            transition: opacity 0.3s;
+            pointer-events: none;
+            z-index: 999;
+            letter-spacing: 1px;
+            font-size: 13px;
+        }
+
+        .guide-hint .arrow {
+            font-size: 28px;
+            display: block;
+            /* 增加箭嘴同文字之間嘅距離 */
+            margin-bottom: 15px; 
+            animation: bounce 2s infinite;
+            color: rgba(255, 255, 255, 0.2);
+        }
+
+        @keyframes bounce {
+            0%, 20%, 50%, 80%, 100% {transform: translateY(0);}
+            40% {transform: translateY(12px);}
+            60% {transform: translateY(6px);}
+        }
+
+        /* --- 3. Dock 容器 (防跳動設計) --- */
+        .dock-container {
+            position: fixed;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 10000;
+            padding-bottom: 50px; /* 增加底部緩衝感應區 */
+        }
+
+        .ui-bar {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            gap: 25px;
+            padding: 15px 40px;
+            background: rgba(255, 255, 255, 0.15);
+            backdrop-filter: blur(30px);
+            -webkit-backdrop-filter: blur(30px);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            border-radius: 60px;
+            opacity: 0;
+            transform: translateY(20px);
+            transition: all 0.2s ease-out;
+            pointer-events: none;
+        }
+
+        /* 滑鼠移入容器時：Dock 浮現，提示消失 */
+        .dock-container:hover .ui-bar {
+            opacity: 1;
+            transform: translateY(0);
+            pointer-events: auto;
+        }
+
+        .dock-container:hover ~ .guide-hint {
+            opacity: 0;
+        }
+
+        /* --- 4. Switch 膠囊掣 --- */
+        .toggle-container {
+            display: flex; align-items: center; gap: 12px;
+            color: white; font-size: 14px;
+        }
+
+        .switch {
+            position: relative; display: inline-block;
+            width: 50px; height: 26px;
+        }
+
+        .switch input { opacity: 0; width: 0; height: 0; }
+
+        .slider {
+            position: absolute; cursor: pointer;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background-color: #444;
+            transition: .3s; border-radius: 34px;
+            border: 2px solid rgba(255,255,255,0.2);
+        }
+
+        .slider:before {
+            position: absolute; content: "";
+            height: 18px; width: 18px;
+            left: 4px; bottom: 2px;
+            background-color: white;
+            transition: .3s; border-radius: 50%;
+        }
+
+        input:checked + .slider { background-color: #00c3e3; }
+        input:checked + .slider:before { transform: translateX(22px); }
+
+        /* --- 5. 按鈕樣式 --- */
+        .btn {
+            background: #e60012; color: white; border: none;
+            padding: 12px 30px; border-radius: 40px;
+            font-size: 16px; cursor: pointer;
+            box-shadow: 0 5px 0 #8b000b; text-transform: uppercase;
+        }
+        .btn:active { transform: translateY(3px); box-shadow: 0 2px 0 #8b000b; }
+        .btn.unconnect-mode { background: #444; box-shadow: 0 5px 0 #222; }
+
+    </style>
+</head>
+<body>
+
+<div class="display-area">
+    <video id="v" autoplay playsinline muted></video>
+</div>
+
+<div class="dock-container">
+    <div class="ui-bar">
+        <div class="toggle-container">
+            <span>Video</span>
+            <label class="switch">
+                <input type="checkbox" id="v-audio" onchange="syncAudio()">
+                <span class="slider"></span>
+            </label>
+        </div>
+
+        <div class="toggle-container">
+            <span>AudioContext</span>
+            <label class="switch">
+                <input type="checkbox" id="ctx-audio" checked onchange="syncAudio()">
+                <span class="slider"></span>
+            </label>
+        </div>
+
+        <button id="mainBtn" class="btn" onclick="handleToggle()">CONNECT</button>
+        <button class="btn" style="background:#000; box-shadow:0 5px 0 #333;" onclick="toggleFS()">FS</button>
+    </div>
+</div>
+
+<div id="hint" class="guide-hint">
+    <span class="arrow">↓</span>
+    <span>MOVE MOUSE HERE FOR DOCK</span>
+</div>
+
+<script>
+    let mediaStream = null;
+    let audioContext = null;
+    let audioSource = null;
+
+    async function handleToggle() {
+        const btn = document.getElementById('mainBtn');
+        const v = document.getElementById('v');
+        const hint = document.getElementById('hint');
+
+        if (!mediaStream) {
+            try {
+                mediaStream = await navigator.mediaDevices.getUserMedia({
+                    video: { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { exact: 60 } },
+                    audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 2 }
+                });
+                v.srcObject = mediaStream;
+                btn.innerText = "UNCONNECT";
+                btn.classList.add('unconnect-mode');
+                hint.style.display = 'none'; // 連接後徹底移除提示
+                syncAudio();
+            } catch (err) {
+                alert("Connect Failed.");
+            }
+        } else {
+            mediaStream.getTracks().forEach(t => t.stop());
+            v.srcObject = null;
+            mediaStream = null;
+            if (audioContext) { audioContext.close(); audioContext = null; }
+            btn.innerText = "CONNECT";
+            btn.classList.remove('unconnect-mode');
+            hint.style.display = 'block'; // 斷開後重新顯示
+        }
+    }
+
+    function syncAudio() {
+        if (!mediaStream) return;
+        const v = document.getElementById('v');
+        const wantsVideo = document.getElementById('v-audio').checked;
+        const wantsCtx = document.getElementById('ctx-audio').checked;
+        v.muted = !wantsVideo;
+        if (wantsCtx) {
+            const AC = window.AudioContext || window.webkitAudioContext;
+            if (!audioContext || audioContext.state === 'closed') {
+                audioContext = new AC();
+                audioSource = audioContext.createMediaStreamSource(mediaStream);
+                audioSource.connect(audioContext.destination);
+            } else { audioContext.resume(); }
+        } else {
+            if (audioContext) audioContext.suspend();
+        }
+    }
+
+    function toggleFS() {
+        if (!document.fullscreenElement) document.documentElement.requestFullscreen();
+        else document.exitFullscreen();
+    }
+</script>
+</body>
+</html>
